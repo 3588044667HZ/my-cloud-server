@@ -4,10 +4,12 @@
 插件注册表（notes/photos/drive）→ 任务队列 worker。
 """
 import os
+import socket
 
 from flask import Flask, jsonify
 from flask_cors import CORS
 
+import config
 from config import DATA_DIR, ENABLED_PLUGINS, MAX_CONTENT_LENGTH, PLACEHOLDER_IMAGE_PATH
 from core.auth.devices import devices_bp, register_device_guard
 from core.bootstrap import init_core_db
@@ -111,10 +113,107 @@ def _ensure_placeholder():
         pass
 
 
+def _lan_ip():
+    """尽力获取本机局域网 IP（仅本地 socket，不发起外网请求）。"""
+    def is_lan(ip):
+        if not ip or ip.startswith(('127.', '169.254.', '0.')):
+            return False
+        try:
+            first, second = (int(x) for x in ip.split('.')[:2])
+        except (ValueError, IndexError):
+            return False
+        # 排除基准测试网段、CGNAT/Tailscale 以及常见虚拟网卡/代理 TUN 网段
+        if first == 100 and 64 <= second <= 127:
+            return False
+        if first == 198 and second in (18, 19):
+            return False
+        if first == 2:
+            return False
+        return True
+
+    # 优先采用默认路由出口地址（UDP connect 不会真正发包）
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(('10.255.255.255', 1))
+            ip = s.getsockname()[0]
+            if is_lan(ip):
+                return ip
+        finally:
+            s.close()
+    except OSError:
+        pass
+
+    # 回退：枚举主机名解析结果，优先 RFC1918 私网地址
+    candidates = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if is_lan(ip) and ip not in candidates:
+                candidates.append(ip)
+    except OSError:
+        pass
+
+    def rank(ip):
+        if ip.startswith('192.168.'):
+            return 0
+        if ip.startswith('10.'):
+            return 1
+        if ip.startswith('172.'):
+            return 2
+        return 3
+
+    return min(candidates, key=rank) if candidates else ''
+
+
+def startup_banner_lines(host='0.0.0.0', port=5000):
+    """生成启动提示行：访问入口、默认密码警告、前端产物缺失提示。"""
+    from admin import frontend as admin_frontend
+
+    local = f'http://127.0.0.1:{port}'
+    lan_ip = _lan_ip()
+    lines = [
+        '=' * 60,
+        ' my-cloud-server 已启动',
+        f' 本机访问:   {local}/',
+    ]
+    if lan_ip:
+        lines.append(f' 局域网访问: http://{lan_ip}:{port}/')
+    else:
+        lines.append(' 局域网访问: 未检测到可用 IP，请用本机 IP 或 127.0.0.1 访问')
+    lines.extend([
+        f' 门户首页:   {local}/',
+        f' 设备配对:   {local}/portal/pair.html',
+        f' 管理后台:   {local}/admin',
+    ])
+
+    if config.ADMIN_PASSWORD == 'admin123':
+        lines.append('-' * 60)
+        lines.append(' 警告: ADMIN_PASSWORD 仍为默认密码 admin123！')
+        lines.append('       请尽快在 .env 中修改 ADMIN_PASSWORD 并重启服务。')
+
+    missing = []
+    for label, path in (
+        ('web', config.STATIC_WEB),
+        ('admin', getattr(admin_frontend, 'STATIC_ADMIN', os.path.join(config.BASE_DIR, 'static', 'admin'))),
+        ('desktop', config.STATIC_DESKTOP),
+        ('mobile', config.STATIC_MOBILE),
+    ):
+        if not os.path.isdir(path):
+            missing.append(label)
+    if missing:
+        lines.append('-' * 60)
+        lines.append(f' 提示: 前端构建产物缺失（{", ".join(missing)}），页面会显示构建指引。')
+        lines.append('       请运行: powershell -ExecutionPolicy Bypass -File scripts\\deploy.ps1')
+    lines.append('=' * 60)
+    return lines
+
+
 def main():
     from waitress import serve
     app = create_app()
-    print(' * my-cloud-server: http://0.0.0.0:5000')
+    for line in startup_banner_lines():
+        print(line, flush=True)
     serve(app, host='0.0.0.0', port=5000)
 
 

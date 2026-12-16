@@ -9,11 +9,13 @@
 - 以 ! 开头的规则取消忽略（后出现的规则覆盖先出现的）
 
 打包保留文件权限（tarfile），输出 tar.gz 并返回 SHA256。
+固定 gzip 头时间戳并排序遍历，相同源码得到相同包哈希（热更新版本比对依赖此特性）。
 """
 
 from __future__ import annotations
 
 import fnmatch
+import gzip
 import hashlib
 import logging
 import os
@@ -93,25 +95,30 @@ def create_package(
         os.close(fd)
 
     added_files = 0
-    with tarfile.open(output_path, "w:gz") as tar:
-        for root, dirs, files in os.walk(project_dir):
-            # 剪枝被忽略的目录（跳过整棵子树，避免二次扫描）
-            dirs[:] = [
-                d for d in dirs
-                if not is_ignored(
-                    os.path.relpath(os.path.join(root, d), project_dir), True, patterns
-                )
-            ]
-            for name in files:
-                full = os.path.join(root, name)
-                rel = os.path.relpath(full, project_dir)
-                # 忽略规则文件本身是工具元数据，不进部署包（同 .gitignore 不进 git）
-                if ignore_file_abs is not None and full == ignore_file_abs:
-                    continue
-                if is_ignored(rel, False, patterns):
-                    continue
-                tar.add(full, arcname=rel, recursive=False)
-                added_files += 1
+    # 固定 gzip 头的 mtime 并排序遍历，保证同一份源码打包结果可复现，
+    # 热更新客户端才能用包哈希判断“是否真的有新版本”。
+    with open(output_path, "wb") as raw:
+        # filename="" 避免 gzip 头写入临时文件名（否则内容相同、包哈希不同）
+        with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tar:
+                for root, dirs, files in os.walk(project_dir):
+                    # 剪枝被忽略的目录（跳过整棵子树，避免二次扫描）
+                    dirs[:] = sorted(
+                        d for d in dirs
+                        if not is_ignored(
+                            os.path.relpath(os.path.join(root, d), project_dir), True, patterns
+                        )
+                    )
+                    for name in sorted(files):
+                        full = os.path.join(root, name)
+                        rel = os.path.relpath(full, project_dir)
+                        # 忽略规则文件本身是工具元数据，不进部署包（同 .gitignore 不进 git）
+                        if ignore_file_abs is not None and full == ignore_file_abs:
+                            continue
+                        if is_ignored(rel, False, patterns):
+                            continue
+                        tar.add(full, arcname=rel, recursive=False)
+                        added_files += 1
 
     package_hash = _sha256_file(output_path)
     logger.info(
@@ -122,6 +129,59 @@ def create_package(
     return output_path, package_hash
 
 
+def source_fingerprint(
+    project_dir: str, ignore_file: Optional[str] = ".taeignore"
+) -> str:
+    """计算源文件指纹（相对路径 + 大小 + mtime_ns），用于检测是否需要重新打包。
+
+    使用与 :func:`create_package` 相同的忽略规则；``.taeignore`` 自身参与
+    指纹计算（修改规则也应触发重新打包），但不会进入部署包。
+    """
+    project_dir = os.path.abspath(project_dir)
+    if not os.path.isdir(project_dir):
+        raise FileNotFoundError(f"项目目录不存在: {project_dir}")
+
+    patterns: List[str] = []
+    ignore_file_abs: Optional[str] = None
+    if ignore_file:
+        ignore_file_abs = os.path.join(project_dir, ignore_file)
+        patterns = parse_ignore_file(ignore_file_abs)
+
+    digest = hashlib.sha256()
+    if ignore_file_abs is not None and os.path.isfile(ignore_file_abs):
+        _fingerprint_file(digest, ignore_file, ignore_file_abs)
+
+    for root, dirs, files in os.walk(project_dir):
+        dirs[:] = sorted(
+            d for d in dirs
+            if not is_ignored(
+                os.path.relpath(os.path.join(root, d), project_dir), True, patterns
+            )
+        )
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            if ignore_file_abs is not None and full == ignore_file_abs:
+                continue
+            rel = os.path.relpath(full, project_dir)
+            if is_ignored(rel, False, patterns):
+                continue
+            _fingerprint_file(digest, rel, full)
+    return digest.hexdigest()
+
+
+def _fingerprint_file(digest, rel_path: str, full_path: str) -> None:
+    try:
+        st = os.stat(full_path)
+    except OSError:
+        return
+    digest.update(rel_path.replace(os.sep, "/").encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(str(st.st_size).encode("ascii"))
+    digest.update(b"\0")
+    digest.update(str(st.st_mtime_ns).encode("ascii"))
+    digest.update(b"\0")
+
+
 def _sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -130,4 +190,4 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-__all__ = ["parse_ignore_file", "is_ignored", "create_package"]
+__all__ = ["parse_ignore_file", "is_ignored", "create_package", "source_fingerprint"]

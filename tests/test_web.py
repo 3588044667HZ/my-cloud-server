@@ -99,3 +99,96 @@ class TestDriveOptionalAuth:
         self._setup(client, admin_headers, auth_headers, tmp_path)
         r = client.get('/api/drive/list?share=WEBT&path=/')
         assert r.status_code == 401
+
+
+class TestFrontendGuidePages:
+    """前端构建产物缺失时返回 200 中文构建指引页，而不是 404。"""
+
+    def test_missing_web_pages_return_guide(self, client, monkeypatch, tmp_path):
+        import core.frontend as fe
+
+        monkeypatch.setattr(fe, 'STATIC_WEB', str(tmp_path / 'no-web'))
+        for path in ('/', '/portal', '/portal/pair.html', '/web/album', '/web/drive'):
+            r = client.get(path)
+            assert r.status_code == 200, path
+            text = r.get_data(as_text=True)
+            assert '前端尚未构建' in text
+            assert 'scripts/deploy.ps1' in text
+            assert 'npm run build' in text
+            assert r.mimetype == 'text/html'
+
+    def test_missing_note_returns_guide(self, client, monkeypatch, tmp_path):
+        import core.frontend as fe
+
+        monkeypatch.setattr(fe, 'STATIC_DESKTOP', str(tmp_path / 'no-desktop'))
+        monkeypatch.setattr(fe, 'STATIC_MOBILE', str(tmp_path / 'no-mobile'))
+        r = client.get('/web/note')
+        assert r.status_code == 200
+        assert '便签前端' in r.get_data(as_text=True)
+        r = client.get('/web/note', headers={'User-Agent': 'Mozilla/5.0 (iPhone; Mobile)'})
+        assert r.status_code == 200
+        assert '便签前端' in r.get_data(as_text=True)
+        r = client.get('/web/note/some/route', headers={'User-Agent': 'Mozilla/5.0 (iPhone; Mobile)'})
+        assert r.status_code == 200
+        assert 'static/mobile' in r.get_data(as_text=True)
+        assert 'static/desktop' in r.get_data(as_text=True)
+
+    def test_missing_admin_returns_guide_without_affecting_api(self, client, monkeypatch, tmp_path):
+        import admin.frontend as af
+
+        monkeypatch.setattr(af, 'STATIC_ADMIN', str(tmp_path / 'no-admin'))
+        r = client.get('/admin')
+        assert r.status_code == 200
+        text = r.get_data(as_text=True)
+        assert '管理后台前端尚未构建' in text
+        assert 'scripts/deploy.ps1' in text
+        r = client.get('/admin/assets/app.js')
+        assert r.status_code == 200
+        assert '管理后台前端尚未构建' in r.get_data(as_text=True)
+
+        r = client.get('/api/health')
+        assert r.status_code == 200
+        assert r.json == {'status': 'ok'}
+        r = client.post('/api/admin/login', json={'password': 'wrong-password'})
+        assert r.status_code in (400, 401)
+        assert r.is_json
+        assert '管理后台前端尚未构建' not in r.get_data(as_text=True)
+
+
+class TestStartupBanner:
+    def test_default_password_warning_and_missing_frontend_hint(self, monkeypatch, tmp_path):
+        import app as app_module
+        import admin.frontend as af
+        import config
+        import core.frontend as fe
+
+        monkeypatch.setattr(config, 'ADMIN_PASSWORD', 'admin123')
+        monkeypatch.setattr(config, 'STATIC_WEB', str(tmp_path / 'no-web'))
+        monkeypatch.setattr(config, 'STATIC_DESKTOP', str(tmp_path / 'no-desktop'))
+        monkeypatch.setattr(config, 'STATIC_MOBILE', str(tmp_path / 'no-mobile'))
+        monkeypatch.setattr(af, 'STATIC_ADMIN', str(tmp_path / 'no-admin'))
+        lines = app_module.startup_banner_lines()
+        text = '\n'.join(lines)
+        assert 'http://127.0.0.1:5000/' in text
+        assert '/admin' in text
+        assert '/portal/pair.html' in text
+        assert 'admin123' in text and '.env' in text and '重启' in text
+        assert 'scripts\\deploy.ps1' in text
+
+    def test_custom_password_no_warning(self, monkeypatch, tmp_path):
+        import app as app_module
+        import admin.frontend as af
+        import config
+
+        monkeypatch.setattr(config, 'ADMIN_PASSWORD', 'strong-password')
+        for name in ('STATIC_WEB', 'STATIC_DESKTOP', 'STATIC_MOBILE'):
+            d = tmp_path / name
+            d.mkdir()
+            monkeypatch.setattr(config, name, str(d))
+        ad = tmp_path / 'admin'
+        ad.mkdir()
+        monkeypatch.setattr(af, 'STATIC_ADMIN', str(ad))
+        text = '\n'.join(app_module.startup_banner_lines())
+        assert '默认密码' not in text
+        assert 'scripts\\deploy.ps1' not in text
+        assert 'http://127.0.0.1:5000/' in text

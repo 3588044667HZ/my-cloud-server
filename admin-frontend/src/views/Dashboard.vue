@@ -66,6 +66,20 @@
         <el-button type="warning" @click="goCleanup">孤儿设备清理</el-button>
       </div>
     </el-card>
+
+    <el-card shadow="hover" class="panel">
+      <template #header>
+        <div class="card-head">
+          <span>快速开始</span>
+        </div>
+      </template>
+      <ol class="quick-start">
+        <li>修改默认密码：首次使用默认密码 <code>admin123</code>，请在服务器 <code>.env</code> 中修改 <code>ADMIN_PASSWORD</code> 并重启服务。</li>
+        <li>硬盘管理：<router-link to="/drives">配置共享盘并开启云盘</router-link>。</li>
+        <li>设备管理：<router-link to="/devices">生成配对码</router-link>（600 秒内一次性有效）。</li>
+        <li>打开门户完成配对：<a href="/portal/pair.html" target="_blank" rel="noopener">门户配对页</a> / <a href="/" target="_blank" rel="noopener">打开门户</a>。</li>
+      </ol>
+    </el-card>
   </div>
 </template>
 
@@ -128,5 +142,23 @@ onMounted(refresh)
 .quick-actions {
   display: flex;
   gap: 12px;
+}
+.quick-start {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 2;
+  font-size: 14px;
+}
+.quick-start code {
+  background: #f0f2f5;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.quick-start a {
+  color: #409eff;
+  text-decoration: none;
+}
+.quick-start a:hover {
+  text-decoration: underline;
 }
 </style>

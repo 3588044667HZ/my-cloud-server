@@ -3,6 +3,13 @@
     <el-card class="login-card" shadow="always">
       <h2 class="title">my-cloud-server 管理后台</h2>
       <p class="subtitle">设备配对 · 硬盘管理 · 系统状态</p>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        class="first-use-tip"
+        title="首次使用默认密码 admin123；登录后请尽快在 .env 修改 ADMIN_PASSWORD 并重启服务。"
+      />
       <el-form @submit.prevent="doLogin">
         <el-form-item>
           <el-input
@@ -77,6 +84,9 @@ async function doLogin() {
   text-align: center;
   color: #909399;
   font-size: 13px;
+}
+.first-use-tip {
+  margin-bottom: 16px;
 }
 .login-btn {
   width: 100%;

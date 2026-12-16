@@ -1,4 +1,4 @@
-"""临时 HTTP 服务：托管部署包与签名动作清单（开发机端，一次性运行）。
+"""临时 HTTP 服务：托管部署包与签名动作清单（开发机端）。
 
 端点（全部要求 Bearer token，错误 token 返回 403）：
 - GET /public_key       客户端公钥（每次 serve 临时生成，签名清单用）
@@ -7,6 +7,10 @@
 
 动作链：stop（可选）→ archive.extract 部署包 → start（可选）→ 健康检查（可选）。
 任一步失败且策略为 rollback 时，客户端按逆序回滚（文件备份还原 + 反向命令）。
+
+热更新：``serve --watch`` 时开发机按源文件指纹自动重新打包，并通过
+:meth:`DeployServer.swap_package` 原子切换当前部署包；客户端 ``tae watch``
+轮询到新包哈希后自动执行动作链。
 """
 
 from __future__ import annotations
@@ -30,6 +34,18 @@ from tae.security import public_key_bytes, sign
 from .config import DeployConfig
 
 logger = logging.getLogger(__name__)
+
+# 重新打包后保留最近几个旧包，避免正在下载的客户端立刻 404
+_RETIRED_PACKAGE_KEEP = 2
+
+
+def _remove_file(path: str) -> None:
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError as e:
+        logger.debug("清理部署包失败 %s: %s", path, e)
 
 
 def _resolve_start_log(config: DeployConfig) -> str:
@@ -57,7 +73,7 @@ def _iso(ts: Optional[float] = None) -> str:
 
 
 class DeployServer:
-    """一次性的部署服务端（生命周期与 tae serve 进程一致）。"""
+    """部署服务端：生命周期与 tae serve 进程一致，支持运行期热切换部署包。"""
 
     def __init__(
         self,
@@ -71,6 +87,9 @@ class DeployServer:
         self.package_hash = package_hash
         self.port = port
         self.base_url = ""
+        # 热更新时包会在运行期切换：读写 package_path/hash 必须加锁
+        self._package_lock = threading.Lock()
+        self._retired_packages: List[str] = []
 
         # 临时密钥对：本次部署有效，客户端通过 /public_key 获取（token 保护）
         self._private_key = Ed25519PrivateKey.generate()
@@ -104,6 +123,33 @@ class DeployServer:
             self._server.shutdown()
         if self._thread is not None:
             self._thread.join(timeout=5)
+
+    def swap_package(self, package_path: str, package_hash: str) -> None:
+        """原子切换当前部署包（热更新重新打包后调用）。
+
+        旧包保留最近 ``_RETIRED_PACKAGE_KEEP`` 个，给正在下载旧清单的客户端
+        留出完成窗口，随后再删除更早的临时包。
+        """
+        stale: List[str] = []
+        with self._package_lock:
+            old = self.package_path
+            self.package_path = package_path
+            self.package_hash = package_hash
+            if old and old != package_path:
+                self._retired_packages.append(old)
+            if len(self._retired_packages) > _RETIRED_PACKAGE_KEEP:
+                stale = self._retired_packages[:-_RETIRED_PACKAGE_KEEP]
+                self._retired_packages = self._retired_packages[-_RETIRED_PACKAGE_KEEP:]
+        for path in stale:
+            _remove_file(path)
+
+    def cleanup_packages(self) -> None:
+        """删除当前包与所有保留的旧包（serve 退出时调用）。"""
+        with self._package_lock:
+            paths = [self.package_path, *self._retired_packages]
+            self._retired_packages = []
+        for path in paths:
+            _remove_file(path)
 
     def public_key_fingerprint(self) -> str:
         """公钥指纹（sha256 前 16 位），用于服务端/客户端快速对账。"""
@@ -143,13 +189,15 @@ class DeployServer:
         def package() -> Response:
             if not self._check_token():
                 return jsonify({"error": "token 无效"}), 403
-            return send_file(
-                self.package_path,
-                mimetype="application/gzip",
-                as_attachment=False,
-                download_name="package.tar.gz",
-                conditional=True,  # 支持 Range 断点续传
-            )
+            # 持锁调用 send_file：确保取包路径与打开文件之间不会被热切换删除
+            with self._package_lock:
+                return send_file(
+                    self.package_path,
+                    mimetype="application/gzip",
+                    as_attachment=False,
+                    download_name="package.tar.gz",
+                    conditional=True,  # 支持 Range 断点续传
+                )
 
     def _check_token(self) -> bool:
         """从 Authorization 头读取 Bearer token（不再接受 URL query 传参，
@@ -163,7 +211,9 @@ class DeployServer:
     # ---- 清单生成 ----
 
     def _build_action_list_dict(self) -> Dict[str, Any]:
-        actions = self._build_actions()
+        with self._package_lock:
+            package_hash = self.package_hash
+        actions = self._build_actions(package_hash)
         manifest = {
             "schemaVersion": "2.0",
             "updateId": f"local-deploy-{int(time.time())}-{uuid.uuid4().hex[:6]}",
@@ -183,7 +233,7 @@ class DeployServer:
         action_list.sign(self._private_key)
         return action_list.to_dict()
 
-    def _build_actions(self) -> List[dict]:
+    def _build_actions(self, package_hash: str) -> List[dict]:
         """生成动作链：stop → deploy → start → health。"""
         config = self.config
         # 包下载 URL 不再携带 token（客户端请求时经 Authorization 头鉴权）
@@ -213,6 +263,9 @@ class DeployServer:
         # 1. 停止旧服务（可选；回滚时反向执行 start）
         if config.stop_command:
             stop_action = _lifecycle_action("stop-service", config.stop_command, False)
+            # 首次安装到新项目目录时 target_dir 尚不存在：旧服务必然不存在，
+            # 直接跳过 stop，而不是让 cwd 缺失导致整个更新失败
+            stop_action["skipIfCwdMissing"] = True
             if config.start_command:
                 rollback: Dict[str, Any] = {
                     "command": config.start_command,
@@ -233,7 +286,7 @@ class DeployServer:
             "target": {"path": config.target_dir},
             "download": {
                 "urls": [{"url": package_url, "priority": 1}],
-                "hash": {"algo": "sha256", "value": self.package_hash},
+                "hash": {"algo": "sha256", "value": package_hash},
             },
             "rollback": {"backupOriginal": True},
         }

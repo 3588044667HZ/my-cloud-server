@@ -100,7 +100,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, getToken } from '../shared/client'
-import { chunkedUpload, fileMd5, fmtBytes, imageSize } from '../shared/util'
+import { chunkedUpload, fileMd5, fmtBytes, imageSize, triggerDownload } from '../shared/util'
 
 const photos = ref([])
 const loading = ref(false)
@@ -194,16 +194,9 @@ function preview(p) {
   previewVisible.value = true
 }
 
-async function downloadOrig(p) {
-  const res = await api.fetchBinary(p.origUrl)
-  if (!res.ok) return
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = p.filename || p.id
-  a.click()
-  URL.revokeObjectURL(url)
+/* 原图流式下载：直接走浏览器原生下载（Content-Disposition + 分块传输） */
+function downloadOrig(p) {
+  triggerDownload(p.origUrl, p.filename || p.id)
 }
 
 async function remove(p) {

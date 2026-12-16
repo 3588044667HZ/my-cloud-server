@@ -72,7 +72,8 @@ def _send_photo_file(row, file_id, bucket, state, want_thumb=False):
         download_name = _download_name(row, mimetype, want_thumb)
         resp = send_file(path, mimetype=mimetype, download_name=download_name)
         resp.headers['X-Photo-State'] = state
-        resp.headers['Cache-Control'] = 'no-cache'
+        # 内容寻址（file_id=md5），可长缓存；减少相册浏览的重复小文件读
+        resp.headers['Cache-Control'] = 'public, max-age=86400'
         return resp
     resp = Response(_placeholder_bytes(), mimetype='image/webp')
     resp.headers['X-Photo-State'] = state

@@ -19,7 +19,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mock_server.app import create_app  # noqa: E402
+try:
+    from mock_server.app import create_app  # noqa: E402
+except ImportError as exc:  # 外部 mock server 未提供时跳过本模块
+    raise unittest.SkipTest(f"mock_server 不可用: {exc}")
 from tae import security  # noqa: E402
 from tae.models import ActionList  # noqa: E402
 

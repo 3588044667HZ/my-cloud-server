@@ -1,20 +1,28 @@
-# Open Note Server 热部署配置（开发机端）
-# 用法：python -m tae.cli.main serve --config tae-config.yaml
-# 详情见 README.md「TAE 热部署」章节
-
-project_dir: .                      # 本项目根目录
+# Open Note Server 热更新配置（开发机端）
+# 用法：
+#   开发机：python -m tae serve --config tae-config.yaml --watch
+#   目标机：python -m tae watch --server http://<开发机IP>:8000 --token <token>
+# 详情见 README.md「TAE 热更新」章节。
+project_dir: .                      # 本项目根目录（相对启动进程的 CWD）
 target_dir: C:\Users\Administrator\Desktop\my-cloud-server     # 目标服务器上的部署目录（按实际修改）
 ignore_file: .taeignore             # 打包忽略规则（排除 venv/用户数据等）
 
-# 服务生命周期命令（按目标环境修改；不依赖 systemd）
-# Windows 示例：停止/启动 waitress 进程
-#stop_command: "taskkill /F /FI \"IMAGENAME eq python.exe\" /FI \"WINDOWTITLE eq *mock-server*\""
-#start_command: 'venv\Scripts\python.exe run.py'
+# 服务生命周期命令（按目标环境修改；命令在 target_dir 下执行）
+# 本仓库自带 scripts/tae_service.py：按 PID 文件启停 app.py，stop 幂等。
+# 首次部署时目标目录可能还没有该脚本：stop 用 cmd 的 if exist 兜底。
+stop_command: 'if exist scripts\tae_service.py (.venv\Scripts\python.exe scripts\tae_service.py stop) else (exit /b 0)'
+start_command: '.venv\Scripts\python.exe scripts\tae_service.py start'
+start_detach: false                 # 辅助脚本会立即返回，无需 TAE 再后台化
+start_log: none                     # 服务日志由 tae_service.py 写入 data/server.log
 
-# 部署后健康检查（服务起好后返回 200 才视为部署成功）
-#health_check_url: http://localhost:5000/api/health
-#health_check_timeout: 60
+# 部署后健康检查（服务起好后返回 200 才视为部署成功；失败触发整链回滚）
+health_check_url: http://127.0.0.1:5000/api/health
+health_check_timeout: 60
+
+# 源文件监听（热更新）：开发机 serve --watch 时生效；也可设为 true 默认开启
+watch_project: false
+watch_interval: 5                   # 源文件指纹检查间隔（秒）
 
 host: 0.0.0.0
 port: 8000
-token: change-me-token              # 客户端部署时需提供相同 token
+token: change-me-token              # 客户端部署时需提供相同 token，务必替换

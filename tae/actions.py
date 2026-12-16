@@ -461,6 +461,10 @@ class ProcessExecExecutor(ActionExecutor):
 
     action: _ProcessExecActionModel
 
+    def _cwd_missing(self) -> bool:
+        cwd = self.action.cwd
+        return bool(cwd) and not os.path.isdir(cwd)
+
     def can_execute(self) -> bool:
         if self.action.download:
             if not self._check_disk_space(
@@ -471,6 +475,15 @@ class ProcessExecExecutor(ActionExecutor):
 
     def execute(self) -> bool:
         command = self.action.command
+        if self._cwd_missing():
+            if self.action.skip_if_cwd_missing:
+                # 首次安装：目标项目目录尚不存在，旧服务自然也不存在，视为无需停止
+                logger.info(
+                    "动作 %s: 工作目录不存在（首次安装），跳过命令: %s",
+                    self.action.id, self.action.cwd,
+                )
+                return True
+            return self._fail(f"工作目录不存在: {self.action.cwd}")
         if self.action.download is not None:
             cache = self._download_to_cache(self.action.download, self.action.id)
             if cache is None:
@@ -495,6 +508,10 @@ class ProcessExecExecutor(ActionExecutor):
         spec: Optional[RollbackSpec] = self.action.rollback
         if spec is None or not spec.command:
             logger.info("动作 %s 无回滚命令，跳过回滚", self.action.id)
+            return True
+        if self._cwd_missing():
+            # 目录都不存在时没有需要反向恢复的旧服务/文件
+            logger.info("动作 %s: 工作目录不存在，跳过回滚命令", self.action.id)
             return True
         rc, stdout, stderr = self.hooks.run_command(
             spec.command, spec.timeout,

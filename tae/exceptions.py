@@ -42,6 +42,10 @@ class DownloadError(TAEError):
     """所有下载源均失败。"""
 
 
+class AuthenticationError(TAEError):
+    """认证失败：服务端 token 无效或已撤销。"""
+
+
 class HashMismatchError(TAEError):
     """文件哈希校验失败。"""
 

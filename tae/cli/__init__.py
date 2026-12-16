@@ -1,1 +1,1 @@
-"""TAE CLI 包：热更新（按需启动的一次性部署工具，见 stage2-pached.md）。"""
+"""TAE CLI 包：开发机打包/监听（serve --watch）与客户端部署/热更新监听（deploy/watch）。"""

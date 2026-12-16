@@ -9,7 +9,7 @@ import importlib.util
 import os
 
 from config import DATA_DIR, ENABLED_PLUGINS
-from core.db import ensure_tables, run_migrations
+from core.db import ensure_tables, reset_version_if_stale, run_migrations
 
 
 class Plugin:
@@ -64,10 +64,11 @@ class PluginRegistry:
         return errors
 
     def _enable(self, app, plugin):
-        # 1) 迁移（含异常库自愈）
+        # 1) 迁移（含异常库自愈：先清陈旧版本，再从基版本重跑）
         if plugin.db_file and plugin.migrations:
             db_path = self.db_path(plugin.db_file)
             migrations_dir = self.migrations_dir(plugin)
+            reset_version_if_stale(db_path, set(plugin.tables or []))
             run_migrations(db_path, migrations_dir)
             ensure_tables(db_path, migrations_dir, set(plugin.tables or []))
         # 2) 任务处理器

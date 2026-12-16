@@ -1,4 +1,4 @@
-# my-cloud-server 部署/启动脚本（Waitress 托管）
+﻿# my-cloud-server 部署/启动脚本（Waitress 托管）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
 $ErrorActionPreference = "Stop"
 
@@ -6,9 +6,10 @@ $serverDir = Split-Path -Parent $PSScriptRoot
 $venvDir = Join-Path $serverDir ".venv"
 $py = Join-Path $venvDir "Scripts\python.exe"
 
-# 笔记前端源码路径（存在则构建；缺省跳过，仅构建管理后台与云服务 Web）
-$noteFrontend = "E:\WebStormProjects\open-note-frontend"
-$noteMobile = "E:\WebStormProjects\open-note-mobile"
+# 笔记前端源码路径（与 server 同处 projects/；存在则构建；缺省跳过）
+$projectsDir = Split-Path -Parent $serverDir
+$noteFrontend = Join-Path $projectsDir "open-note-frontend"
+$noteMobile = Join-Path $projectsDir "open-note-mobile"
 
 if (-not (Test-Path $py)) {
     Write-Host "[1/6] Creating virtualenv..."

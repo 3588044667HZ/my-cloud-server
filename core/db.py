@@ -96,7 +96,7 @@ def ensure_tables(db_path, migrations_dir, expected_tables):
 
     触发条件：如旧版本迁移脚本被修改、表被误删等，导致 alembic_version 已记录 head
     而实际表不存在。修复方式：清空版本标记并重跑迁移——所有迁移使用
-    CREATE TABLE IF NOT EXISTS，重跑不破坏现有表与数据。
+    CREATE TABLE / CREATE INDEX IF NOT EXISTS，重跑不破坏现有表与数据。
     """
     if not expected_tables:
         return
@@ -117,6 +117,26 @@ def ensure_tables(db_path, migrations_dir, expected_tables):
     finally:
         conn.close()
     run_migrations(db_path, migrations_dir)
+
+
+def reset_version_if_stale(db_path, expected_tables):
+    """迁移前置自愈：版本声称已迁移但关键表缺失 → 先清版本，再从基版本重跑。
+
+    必须在 run_migrations 之前调用：后续版本的迁移可能依赖早期版本建的表
+    （如 0002 在 file_refs 上建索引），若只有版本记录而没有表，直接升级会报错。
+    """
+    if not expected_tables or not os.path.isfile(db_path):
+        return
+    conn = sqlite3.connect(db_path)
+    try:
+        existing = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if 'alembic_version' in existing and (expected_tables - existing):
+            print(f'[db] 检测到异常库：缺少表 {sorted(expected_tables - existing)}，重置迁移标记')
+            conn.execute('DROP TABLE alembic_version')
+            conn.commit()
+    finally:
+        conn.close()
 
 
 def dict_row(row):

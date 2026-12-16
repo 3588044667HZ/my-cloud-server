@@ -26,7 +26,7 @@ export function redirectToPair() {
   }
 }
 
-async function request(path, { method = 'GET', body, headers = {}, binary = false } = {}) {
+async function request(path, { method = 'GET', body, headers = {}, binary = false, skipAuthRedirect = false } = {}) {
   const token = getToken()
   const init = { method, headers: { ...headers } }
   if (token) init.headers['Authorization'] = `Bearer ${token}`
@@ -39,13 +39,13 @@ async function request(path, { method = 'GET', body, headers = {}, binary = fals
     }
   }
   const res = await fetch(path, init)
-  if (res.status === 401) {
+  if (res.status === 401 && !skipAuthRedirect) {
     redirectToPair()
     throw new Error('unauthorized')
   }
   if (binary) return res
   const json = await res.json().catch(() => ({ code: 1, msg: 'invalid response' }))
-  if (json.code === 10401) {
+  if (json.code === 10401 && !skipAuthRedirect) {
     redirectToPair()
     throw new Error(json.msg || 'unauthorized')
   }
@@ -74,10 +74,11 @@ export async function pairDevice(code, name) {
   const deviceId = localStorage.getItem(DEVICE_ID_KEY)
   if (deviceId) body.deviceId = deviceId
   if (name) body.name = name
-  const json = await request('/api/devices/pair', { method: 'POST', body })
+  const json = await request('/api/devices/pair', { method: 'POST', body, skipAuthRedirect: true })
   if (json.code === 0) {
     setToken(json.data.token, json.data.deviceId)
     return json.data
   }
+  if (json.code === 10401) throw new Error('配对码无效或已过期，请重新生成配对码')
   throw new Error(json.msg || '配对失败')
 }

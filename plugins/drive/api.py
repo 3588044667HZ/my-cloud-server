@@ -529,9 +529,9 @@ def save_to_album():
 @drive_bp.route('/api/drive/sign', methods=['GET'])
 @_require_drive
 def sign_url():
-    """签名临时 URL（ARCHITECTURE §6.8）：外部播放器/地址栏免鉴权下载。
+    """签名临时 URL（ARCHITECTURE §6.8）：外部播放器/地址栏/浏览器原生下载免鉴权。
 
-    req: share, path, expires(秒, 默认 600)
+    req: share, path, expires(秒, 默认 600), zip(1=打包文件夹)
     resp: { url: "/api/drive/download?...&exp=<ts>&sig=<hmac>" }
     """
     from urllib.parse import quote
@@ -540,6 +540,7 @@ def sign_url():
 
     share = _get_param('share') or ''
     path = _get_param('path') or ''
+    zip_mode = _get_param('zip') == '1'
     try:
         ttl = max(1, min(86400, int(request.args.get('expires', 600))))
     except (TypeError, ValueError):
@@ -547,12 +548,14 @@ def sign_url():
     real, err = _resolve_existing(share, path)
     if err:
         return err
-    if os.path.isdir(real):
+    if os.path.isdir(real) and not zip_mode:
         return error('Is a directory')
 
     exp, sig = make_sign(share, path, ttl)
     url = (f'/api/drive/download?share={quote(share)}'
            f'&path={quote(path, safe="/")}&exp={exp}&sig={sig}')
+    if zip_mode:
+        url += '&zip=1'
     return success({'url': url, 'expiresIn': ttl, 'exp': exp})
 
 
@@ -601,12 +604,20 @@ def thumb():
     if os.path.isdir(real):
         return error('Is a directory')
     os.makedirs(THUMB_CACHE_DIR, exist_ok=True)
-    cache_key = hashlib.md5(f'{share}:{path}'.encode('utf-8')).hexdigest()
+    # 缓存键含 mtime+size：文件变化即换缓存条目，避免旧缩略图长期驻留
+    try:
+        st = os.stat(real)
+        sig = f'{share}:{path}:{int(st.st_mtime)}:{st.st_size}'
+    except OSError:
+        sig = f'{share}:{path}'
+    cache_key = hashlib.md5(sig.encode('utf-8')).hexdigest()
     cache_path = os.path.join(THUMB_CACHE_DIR, f'{cache_key}.webp')
     if not os.path.isfile(cache_path):
         _generate_drive_thumb(real, cache_path)
     if os.path.isfile(cache_path):
-        return send_file(cache_path, mimetype='image/webp')
+        resp = send_file(cache_path, mimetype='image/webp')
+        resp.headers['Cache-Control'] = 'public, max-age=86400'
+        return resp
     return Response('', status=415, mimetype='text/plain')
 
 
@@ -646,9 +657,23 @@ def search():
         return error('Not a directory', code=10404, status=404)
 
     limit = min(200, max(1, int(request.args.get('limit', 100))))
+    # 扫盘边界（避免大盘上无界递归）：最大深度 / 最多访问目录数
+    max_depth = min(64, max(1, int(request.args.get('maxDepth', 16))))
+    max_dirs = min(200000, max(1, int(request.args.get('maxDirs', 20000))))
+    base_depth = base_real.rstrip(os.sep).count(os.sep)
+    visited = 0
+    truncated = False
     results = []
     for dirpath, dirnames, filenames in os.walk(base_real):
-        dirnames[:] = [d for d in dirnames if d not in DRIVE_HIDDEN_DIRS]
+        if dirpath.rstrip(os.sep).count(os.sep) - base_depth >= max_depth:
+            dirnames[:] = []
+        # 跳过备份目录与回收站
+        dirnames[:] = [d for d in dirnames
+                       if d not in DRIVE_HIDDEN_DIRS and d != TRASH_DIR_NAME]
+        visited += 1
+        if visited > max_dirs:
+            truncated = True
+            break
         for name in filenames:
             if q.lower() in name.lower():
                 full = os.path.join(dirpath, name)
@@ -661,10 +686,14 @@ def search():
                     'mtime': st.st_mtime,
                 })
                 if len(results) >= limit:
+                    truncated = True
                     break
         if len(results) >= limit:
             break
-    return success(results)
+    resp = success(results)
+    resp.headers['X-Search-Truncated'] = '1' if truncated else '0'
+    resp.headers['X-Search-Dirs'] = str(visited)
+    return resp
 
 
 # ---------- 分片上传（SPEC-UPLOAD-TRANSPORT.md §3） ----------

@@ -27,6 +27,45 @@ class TestPair:
         assert r.status_code == 401
         assert r.json['code'] == 10401
 
+    def test_pair_code_normalize_variants(self, client, admin_headers):
+        """带连字符 / 无连字符 / 小写带空格 均应规范化后配对成功。"""
+        from core.auth import normalize_pair_code
+
+        for transform in (
+            lambda c: c,
+            lambda c: c.replace('-', ''),
+            lambda c: f' {c.lower().replace("-", " - ")} ',
+        ):
+            r = client.post('/api/admin/devices/pair-code', headers=admin_headers)
+            code = r.json['data']['code']
+            variant = transform(code)
+            assert normalize_pair_code(variant) == code
+            r = client.post('/api/devices/pair', json={'code': variant, 'name': 'normalized'})
+            assert r.status_code == 200, variant
+            assert 'token' in r.json['data']
+
+    def test_pair_code_normalized_still_one_time(self, client, admin_headers):
+        r = client.post('/api/admin/devices/pair-code', headers=admin_headers)
+        code = r.json['data']['code']
+        r1 = client.post('/api/devices/pair', json={'code': code.lower().replace('-', ' ')})
+        assert r1.status_code == 200
+        r2 = client.post('/api/devices/pair', json={'code': code})
+        assert r2.status_code == 401
+
+    def test_pair_code_invalid_length(self, client, admin_headers):
+        from core.auth import normalize_pair_code
+
+        r = client.post('/api/admin/devices/pair-code', headers=admin_headers)
+        code = r.json['data']['code']
+        for bad in ('', 'ABC-123', code.replace('-', '') + 'X', code.replace('-', '')[:7]):
+            assert normalize_pair_code(bad) == ''
+            r = client.post('/api/devices/pair', json={'code': bad})
+            assert r.status_code == 401
+            assert r.json['code'] == 10401
+        # 无效长度不应影响原配对码的可用性
+        r = client.post('/api/devices/pair', json={'code': code})
+        assert r.status_code == 200
+
 
 class TestRequireDevice:
     def test_no_token_401(self, client):

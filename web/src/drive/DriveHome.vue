@@ -4,15 +4,40 @@
       <el-button text @click="back"><el-icon><ArrowLeft /></el-icon> 云服务</el-button>
       <span class="page-title">云盘</span>
       <div class="top-right">
-        <el-button text type="primary" @click="showTrash = !showTrash">
+        <el-button v-if="canUseDrive" text type="primary" @click="showTrash = !showTrash">
           <el-icon><Delete /></el-icon> 回收站
         </el-button>
       </div>
     </header>
 
     <main class="body">
+      <!-- 共享盘 / 云盘开关状态 -->
+      <el-alert v-if="driveDisabled" type="warning" :closable="false" show-icon
+                title="云盘功能尚未开启" class="state-block">
+        <div class="state-actions">
+          <span>请前往管理后台「硬盘管理」配置共享盘并开启云盘。</span>
+          <a class="admin-link" href="/admin/#/drives" target="_blank" rel="noopener">去管理后台开启</a>
+          <el-button size="small" @click="retryShares">重试</el-button>
+        </div>
+      </el-alert>
+      <el-alert v-else-if="sharesError" type="error" :closable="false" show-icon
+                :title="sharesError" class="state-block">
+        <div class="state-actions">
+          <span>请检查服务是否正常，或前往管理后台查看云盘配置。</span>
+          <a class="admin-link" href="/admin/#/drives" target="_blank" rel="noopener">去管理后台查看</a>
+          <el-button size="small" @click="retryShares">重试</el-button>
+        </div>
+      </el-alert>
+      <el-empty v-else-if="!sharesLoading && !shares.length"
+                description="尚未配置共享盘，请先在管理后台添加并开启云盘" class="state-block">
+        <div class="state-actions">
+          <a class="admin-link" href="/admin/#/drives" target="_blank" rel="noopener">去管理后台开启</a>
+          <el-button size="small" type="primary" @click="retryShares">重试</el-button>
+        </div>
+      </el-empty>
+
       <!-- 盘选择 + 面包屑 -->
-      <div class="nav">
+      <div v-if="canUseDrive" class="nav">
         <el-select v-model="share" class="share-select" @change="onShareChange">
           <el-option v-for="s in shares" :key="s.name" :label="`${s.name}（${fmt(s.free)} 可用）`" :value="s.name" />
         </el-select>
@@ -26,7 +51,7 @@
       </div>
 
       <!-- 工具栏 -->
-      <div class="toolbar">
+      <div v-if="canUseDrive" class="toolbar">
         <el-upload :show-file-list="false" :auto-upload="false" multiple :on-change="onPick">
           <el-button type="primary" size="small">上传</el-button>
         </el-upload>
@@ -45,14 +70,20 @@
       </div>
 
       <!-- 回收站 -->
-      <el-card v-if="showTrash" class="trash" shadow="never">
+      <el-card v-if="showTrash && canUseDrive" class="trash" shadow="never">
         <template #header>
           <div class="trash-head">
             <span>回收站</span>
             <el-button size="small" type="danger" plain @click="emptyTrash">清空</el-button>
           </div>
         </template>
-        <el-table :data="trash" size="small" max-height="280">
+        <el-alert v-if="trashError" type="error" :closable="false" show-icon
+                  :title="trashError" class="trash-error">
+          <div class="state-actions">
+            <el-button size="small" @click="loadTrash">重试</el-button>
+          </div>
+        </el-alert>
+        <el-table :data="trash" size="small" max-height="280" empty-text="回收站为空">
           <el-table-column prop="origPath" label="原路径" />
           <el-table-column prop="deletedAt" label="删除时间" width="190" />
           <el-table-column label="操作" width="90">
@@ -64,7 +95,14 @@
       </el-card>
 
       <!-- 文件列表 -->
-      <el-table :data="entries" v-loading="loading" @row-click="onRow" class="file-table">
+      <el-alert v-if="loadError && canUseDrive" type="error" :closable="false" show-icon
+                :title="loadError" class="state-block">
+        <div class="state-actions">
+          <el-button size="small" @click="load">重试</el-button>
+        </div>
+      </el-alert>
+      <el-table v-if="canUseDrive" :data="entries" v-loading="loading" @row-click="onRow"
+                class="file-table" empty-text="此目录为空">
         <el-table-column width="50">
           <template #default="{ row }">
             <el-checkbox v-model="row._sel" @click.stop @change="updateSel" />
@@ -129,7 +167,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, getToken } from '../shared/client'
-import { chunkedUpload, fileMd5, fmtBytes } from '../shared/util'
+import { chunkedUpload, fileMd5, fmtBytes, triggerDownload } from '../shared/util'
 
 const fmt = fmtBytes
 const back = () => (window.location.href = '/')
@@ -143,6 +181,11 @@ const showTrash = ref(false)
 const trash = ref([])
 const transfers = reactive([])
 const selected = ref([])
+const sharesLoading = ref(false)
+const sharesError = ref('')
+const driveDisabled = ref(false)
+const loadError = ref('')
+const trashError = ref('')
 
 const mkdirVisible = ref(false)
 const mkdirName = ref('')
@@ -152,6 +195,7 @@ const renameTarget = ref(null)
 const folderInput = ref(null)
 
 const segments = computed(() => path.value.split('/').filter(Boolean))
+const canUseDrive = computed(() => !driveDisabled.value && !sharesError.value && shares.value.length > 0)
 
 const upTo = (i) => '/' + segments.value.slice(0, i + 1).join('/')
 const cd = (p) => { path.value = p; load() }
@@ -173,33 +217,91 @@ function thumbUrl(row) {
 async function load() {
   if (!share.value) return
   loading.value = true
+  loadError.value = ''
   try {
     const r = await api.get('/api/drive/list', { share: share.value, path: path.value })
     if (r.code === 0) {
-      entries.value = r.data.entries
+      entries.value = r.data.entries || []
       clearSel()
+    } else if (r.code === 10403) {
+      entries.value = []
+      driveDisabled.value = true
+      ElMessage.error('云盘功能尚未开启，请前往管理后台开启')
     } else {
-      ElMessage.error(r.msg || '加载失败')
+      entries.value = []
+      loadError.value = r.msg || '加载目录失败'
+      ElMessage.error(loadError.value)
     }
+  } catch (e) {
+    entries.value = []
+    loadError.value = e?.message === 'unauthorized' ? '登录已失效，请重新配对' : '网络异常，加载目录失败'
+    ElMessage.error(loadError.value)
   } finally {
     loading.value = false
   }
 }
 
 async function loadShares() {
-  const r = await api.get('/api/drive/shares')
-  if (r.code === 0) {
-    shares.value = r.data
-    if (r.data.length && !share.value) share.value = r.data[0].name
+  sharesLoading.value = true
+  sharesError.value = ''
+  driveDisabled.value = false
+  try {
+    const r = await api.get('/api/drive/shares')
+    if (r.code === 0) {
+      shares.value = Array.isArray(r.data) ? r.data : []
+      if (shares.value.length && !shares.value.some((s) => s.name === share.value)) {
+        share.value = shares.value[0].name
+      }
+      if (!shares.value.length) share.value = ''
+    } else if (r.code === 10403 || /drive disabled|未开启|未启用/i.test(r.msg || '')) {
+      shares.value = []
+      share.value = ''
+      driveDisabled.value = true
+    } else {
+      shares.value = []
+      share.value = ''
+      sharesError.value = r.msg || '加载共享盘失败'
+    }
+  } catch (e) {
+    shares.value = []
+    share.value = ''
+    sharesError.value = e?.message === 'unauthorized' ? '登录已失效，请重新配对' : '网络异常，无法加载共享盘'
+  } finally {
+    sharesLoading.value = false
   }
 }
 
 async function loadTrash() {
-  const r = await api.post('/api/drive/trash/list', { share: share.value })
-  if (r.code === 0) trash.value = r.data
+  if (!share.value) {
+    trash.value = []
+    return
+  }
+  trashError.value = ''
+  try {
+    const r = await api.post('/api/drive/trash/list', { share: share.value })
+    if (r.code === 0) {
+      trash.value = Array.isArray(r.data) ? r.data : []
+    } else {
+      trash.value = []
+      trashError.value = r.msg || '回收站加载失败'
+      ElMessage.error(trashError.value)
+    }
+  } catch (e) {
+    trash.value = []
+    trashError.value = e?.message === 'unauthorized' ? '登录已失效，请重新配对' : '网络异常，回收站加载失败'
+    ElMessage.error(trashError.value)
+  }
 }
 
-const refresh = () => { load(); loadTrash() }
+async function retryShares() {
+  await loadShares()
+  if (canUseDrive.value) {
+    await load()
+    if (showTrash.value) await loadTrash()
+  }
+}
+
+const refresh = () => { if (canUseDrive.value) { load(); loadTrash() } else { retryShares() } }
 
 function updateSel() {
   selected.value = entries.value.filter((e) => e._sel)
@@ -215,39 +317,40 @@ function onRow(row) {
 }
 
 async function previewOrDownload(row) {
-  // 图片内嵌预览；其它直接下载
+  const p = joinPath(path.value, row.name)
+  const r = await api.get('/api/drive/sign', { share: share.value, path: p })
+  if (r.code !== 0) {
+    ElMessage.error(r.msg || '打开失败')
+    return
+  }
+  // 图片内嵌预览（签名 URL 匿名可读）；其它直接流式下载
   if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(row.ext)) {
-    window.open(`/api/drive/download?share=${share.value}&path=${encodeURIComponent(joinPath(path.value, row.name))}`, '_blank')
+    window.open(r.data.url, '_blank')
   } else {
-    download(row)
+    triggerDownload(r.data.url, row.name)
   }
 }
 
+/* 流式下载：先换签名 URL，再交给浏览器原生下载（不整包 fetch 进内存） */
 async function download(row) {
-  const src = `/api/drive/download?share=${share.value}&path=${encodeURIComponent(joinPath(path.value, row.name))}`
-  const res = await api.fetchBinary(src)
-  if (!res.ok) return
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = row.name
-  a.click()
-  URL.revokeObjectURL(url)
+  const p = joinPath(path.value, row.name)
+  const r = await api.get('/api/drive/sign', { share: share.value, path: p })
+  if (r.code !== 0) {
+    ElMessage.error(r.msg || '下载失败')
+    return
+  }
+  triggerDownload(r.data.url, row.name)
 }
 
 /* 打包下载整个文件夹（§6.5 zip=1 流式 ZIP） */
 async function downloadFolderZip(row) {
-  const src = `/api/drive/download?share=${share.value}&path=${encodeURIComponent(joinPath(path.value, row.name))}&zip=1`
-  const res = await api.fetchBinary(src)
-  if (!res.ok) return
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${row.name}.zip`
-  a.click()
-  URL.revokeObjectURL(url)
+  const p = joinPath(path.value, row.name)
+  const r = await api.get('/api/drive/sign', { share: share.value, path: p, zip: '1' })
+  if (r.code !== 0) {
+    ElMessage.error(r.msg || '打包失败')
+    return
+  }
+  triggerDownload(r.data.url, `${row.name}.zip`)
 }
 
 /* 下载整个文件夹（主方案，SPEC §7.3）：递归 list + 逐文件 Range 下载，
@@ -303,11 +406,15 @@ async function _downloadDirRecursive(dirPath, dirHandle, task) {
       const src = `/api/drive/download?share=${share.value}&path=${encodeURIComponent(joinPath(dirPath, entry.name))}`
       const res = await api.fetchBinary(src)
       if (!res.ok) throw new Error(`${entry.name} 下载失败`)
-      const blob = await res.blob()
       const fh = await dirHandle.getFileHandle(entry.name, { create: true })
       const w = await fh.createWritable()
-      await w.write(blob)
-      await w.close()
+      if (res.body && typeof res.body.pipeTo === 'function') {
+        // 边收边写盘，文件不整包驻留内存
+        await res.body.pipeTo(w)
+      } else {
+        await w.write(await res.blob())
+        await w.close()
+      }
       task.done += 1
       task.progress = task.total ? Math.round((task.done / task.total) * 100) : 100
     }
@@ -470,6 +577,7 @@ onMounted(async () => {
     return
   }
   await loadShares()
+  if (!canUseDrive.value) return
   await load()
   await loadTrash()
 })
@@ -504,4 +612,8 @@ onMounted(async () => {
   background: #303133; color: #fff; border-radius: 8px; padding: 10px 16px;
   display: flex; align-items: center; gap: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.3); z-index: 20;
 }
+.state-block { margin: 20px 0; }
+.state-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
+.admin-link { color: #409eff; text-decoration: underline; }
+.trash-error { margin-bottom: 10px; }
 </style>

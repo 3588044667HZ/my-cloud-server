@@ -156,6 +156,9 @@ def _predownload_package(
     缓存路径 = downloader.cache_path(action_id, 期望哈希)，与执行时
     _download_to_cache 计算一致，幂等命中后 DownloadManager 直接跳过下载。
     清单本身不做任何修改，签名保持有效。
+
+    下载按 64KB 分块流式落盘并在写入过程中增量计算 SHA-256，大包不会整包
+    驻留内存；校验通过后才原子替换到缓存路径。
     """
     downloader = DownloadManager(os.path.join(workspace, "cache"))
     for action in action_list.actions:
@@ -166,33 +169,53 @@ def _predownload_package(
         url = action.download.urls[0].url
         expected_hash = action.download.primary_hash
 
-        # token 经 Authorization 头传递（包 URL 不含 token）
-        resp = requests.get(
-            url, timeout=timeout,
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        resp.raise_for_status()
-        content = resp.content
-
-        # 下载后哈希校验（防传输篡改，与 downloader 语义一致）
-        if expected_hash and expected_hash.value:
-            actual = hashlib.sha256(content).hexdigest()
-            if actual != expected_hash.value:
-                raise TAEError(
-                    f"部署包哈希不符: 期望 {expected_hash.value[:16]}… "
-                    f"实际 {actual[:16]}…"
-                )
-
         cache_path = downloader.cache_path(action.id, expected_hash)
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        with open(cache_path, "wb") as f:
-            f.write(content)
+        tmp_path = f"{cache_path}.download"
+        digest = hashlib.sha256()
+        size = 0
+
+        # token 经 Authorization 头传递（包 URL 不含 token）
+        try:
+            with requests.get(
+                url, timeout=timeout, stream=True,
+                headers={"Authorization": f"Bearer {token}"},
+            ) as resp:
+                resp.raise_for_status()
+                with open(tmp_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+        except Exception:
+            _remove_quietly(tmp_path)
+            raise
+
+        # 下载后哈希校验（防传输篡改，与 downloader 语义一致）
+        actual = digest.hexdigest()
+        if expected_hash and expected_hash.value and actual != expected_hash.value:
+            _remove_quietly(tmp_path)
+            raise TAEError(
+                f"部署包哈希不符: 期望 {expected_hash.value[:16]}… "
+                f"实际 {actual[:16]}…"
+            )
+
+        os.replace(tmp_path, cache_path)
         logger.info(
-            "部署包已预下载到缓存: %s (%d 字节)", cache_path, len(content)
+            "部署包已预下载到缓存: %s (%d 字节)", cache_path, size
         )
         return
 
     raise TAEError("清单中未找到 archive.extract 部署动作")
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _print_public_key_info(public_key: bytes) -> None:

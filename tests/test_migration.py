@@ -116,7 +116,7 @@ def test_migration_idempotent(fake_mock, migrate_module):
     rows = _query_target(target, 'SELECT id, title, user_id FROM notes')
     assert ('n1', 'Migrated', 1) in [tuple(r) for r in rows]
     alembic = _query_target(target, 'SELECT version_num FROM alembic_version')
-    assert alembic == [('0001_initial',)]
+    assert alembic == [('0002_indexes',)]
 
     # 附件文件复制（不重复）
     file_path = os.path.join(target, 'data', 'files', '1', 'f_abc.bin')

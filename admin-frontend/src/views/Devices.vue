@@ -10,8 +10,11 @@
       </template>
       <div class="pair-row">
         <el-button type="primary" :loading="genLoading" @click="generate">生成配对码</el-button>
-        <el-tag v-if="pairCode" size="large" type="success" class="code-tag">{{ pairCode }}</el-tag>
-        <el-button v-if="pairCode" text type="primary" @click="copyCode">复制</el-button>
+        <el-tag v-if="pairCode" size="large" :type="expired ? 'info' : 'success'" class="code-tag">{{ pairCode }}</el-tag>
+        <el-button v-if="pairCode" text type="primary" :disabled="expired" @click="copyCode">复制</el-button>
+        <span v-if="pairCode" :class="['countdown', { expired }]">
+          {{ expired ? '已过期，请重新生成' : `剩余 ${countdownText}` }}
+        </span>
       </div>
     </el-card>
 
@@ -96,7 +99,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   cleanupOrphans, genPairCode, getDevices, getOrphans, renameDevice, revokeDevice,
@@ -109,6 +112,35 @@ const renameLoading = ref(false)
 const devices = ref([])
 const orphans = ref([])
 const pairCode = ref('')
+const remaining = ref(0)
+let countdownTimer = null
+
+const DEFAULT_PAIR_TTL = 600
+const expired = computed(() => !!pairCode.value && remaining.value <= 0)
+const countdownText = computed(() => {
+  const s = Math.max(0, remaining.value)
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+})
+
+function clearCountdown() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
+function startCountdown(seconds) {
+  clearCountdown()
+  remaining.value = Math.max(0, Math.floor(seconds))
+  if (remaining.value <= 0) return
+  countdownTimer = setInterval(() => {
+    remaining.value -= 1
+    if (remaining.value <= 0) {
+      remaining.value = 0
+      clearCountdown()
+    }
+  }, 1000)
+}
 
 const renameVisible = ref(false)
 const renameName = ref('')
@@ -130,6 +162,8 @@ async function generate() {
   try {
     const r = await genPairCode()
     pairCode.value = r.code
+    const ttl = Number(r.expiresIn)
+    startCountdown(Number.isFinite(ttl) && ttl > 0 ? ttl : DEFAULT_PAIR_TTL)
   } catch (e) {
     ElMessage.error(e.response?.data?.msg || '生成失败')
   } finally {
@@ -137,9 +171,43 @@ async function generate() {
   }
 }
 
-function copyCode() {
-  navigator.clipboard?.writeText(pairCode.value)
-  ElMessage.success('已复制')
+function fallbackCopy(text) {
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-1000px'
+    ta.style.left = '-1000px'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    ta.setSelectionRange(0, ta.value.length)
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+async function copyCode() {
+  if (!pairCode.value || expired.value) return
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(pairCode.value)
+      ElMessage.success('已复制')
+      return
+    } catch {
+      // 局域网 HTTP / 权限拒绝：降级到 execCommand
+    }
+  }
+  if (fallbackCopy(pairCode.value)) {
+    ElMessage.success('已复制')
+    return
+  }
+  ElMessage.warning('自动复制失败，请手动选择配对码复制')
 }
 
 function openRename(row) {
@@ -203,6 +271,7 @@ async function cleanup() {
 }
 
 onMounted(refresh)
+onBeforeUnmount(clearCountdown)
 </script>
 
 <style scoped>
@@ -226,5 +295,12 @@ onMounted(refresh)
 .code-tag {
   font-size: 18px;
   letter-spacing: 2px;
+}
+.countdown {
+  font-size: 13px;
+  color: #67c23a;
+}
+.countdown.expired {
+  color: #f56c6c;
 }
 </style>

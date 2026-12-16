@@ -4,6 +4,7 @@ token 只存 SHA-256；g.device / g.user_id（单用户常量，来自 core.db a
 """
 import base64
 import hashlib
+import re
 import secrets
 import uuid
 
@@ -95,6 +96,20 @@ def require_device(fn):
 
 # ---------- 配对码 ----------
 
+def normalize_pair_code(code):
+    """规范化配对码：去空格/连字符等杂字符并转大写，补齐为 4+4 格式。
+
+    仅接受 8 位字母数字（忽略大小写、空格、连字符等分隔符）；
+    长度不符返回空字符串。
+    """
+    if not code:
+        return ''
+    raw = re.sub(r'[^A-Z0-9]', '', str(code).upper())
+    if len(raw) != 8:
+        return ''
+    return f'{raw[:4]}-{raw[4:]}'
+
+
 def generate_pair_code():
     """生成 4+4 配对码（去易混字符），落库并返回。"""
     rng = secrets.SystemRandom()
@@ -112,10 +127,11 @@ def generate_pair_code():
 
 def consume_pair_code(code):
     """校验并一次性消费配对码。成功返回 True，失败（过期/不存在/已用）返回 False。"""
-    if not code:
+    normalized = normalize_pair_code(code)
+    if not normalized:
         return False
     db = get_conn(CORE_DB)
-    row = db.execute('SELECT * FROM pair_codes WHERE code = ?', (code.strip().upper(),)).fetchone()
+    row = db.execute('SELECT * FROM pair_codes WHERE code = ?', (normalized,)).fetchone()
     if not row:
         return False
     if row['used'] or int(row['expires_at']) < utc_ts():

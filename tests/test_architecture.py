@@ -337,6 +337,26 @@ class TestFolderDownload:
         # 盘根打包：以 share 名为根目录
         assert any(n.startswith('ZIP/') for n in names)
 
+    def test_sign_folder_zip_anonymous(self, client, admin_headers, auth_headers, tmp_path, monkeypatch):
+        """浏览器原生流式下载：设备签发目录 zip 签名 URL → 匿名可下载。"""
+        import io
+        import zipfile
+        self._setup(client, admin_headers, auth_headers, tmp_path, monkeypatch)
+        r = client.get('/api/drive/sign?share=ZIP&path=/folder&zip=1', headers=auth_headers)
+        assert r.status_code == 200, r.json
+        url = r.json['data']['url']
+        assert 'zip=1' in url
+        r = client.get(url)
+        assert r.status_code == 200
+        assert r.headers.get('Content-Type', '').startswith('application/zip')
+        zf = zipfile.ZipFile(io.BytesIO(r.data))
+        assert 'folder/a.txt' in zf.namelist()
+
+    def test_sign_dir_requires_zip(self, client, admin_headers, auth_headers, tmp_path, monkeypatch):
+        self._setup(client, admin_headers, auth_headers, tmp_path, monkeypatch)
+        r = client.get('/api/drive/sign?share=ZIP&path=/folder', headers=auth_headers)
+        assert r.status_code == 400
+
 
 class TestUploadAutoMkdir:
     """§6.5 上传整个文件夹：path 含未存在子目录时自动建父目录。"""

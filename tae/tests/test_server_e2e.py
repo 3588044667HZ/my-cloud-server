@@ -25,8 +25,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import requests  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
-from mock_server.app import create_app  # noqa: E402
-from mock_server.catalog import build_default_catalog  # noqa: E402
+try:
+    from mock_server.app import create_app  # noqa: E402
+    from mock_server.catalog import build_default_catalog  # noqa: E402
+except ImportError as exc:  # 外部 mock server 未提供时跳过本模块
+    raise unittest.SkipTest(f"mock_server 不可用: {exc}")
 from tae import security  # noqa: E402
 from tae.downloader import DownloadManager  # noqa: E402
 from tae.executor import Executor  # noqa: E402

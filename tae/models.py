@@ -272,6 +272,7 @@ class ProcessExecAction(Action):
     cwd: str = ""
     detach: bool = False
     log_file: str = ""  # detach 模式下命令输出落盘路径（空 = 丢弃）
+    skip_if_cwd_missing: bool = False  # 工作目录不存在时视为成功（首次安装无旧服务可停）
 
 
 @dataclass
@@ -369,6 +370,7 @@ def _parse_process(data: Dict[str, Any]) -> Action:
         cwd=str(data.get("cwd", "")),
         detach=bool(data.get("detach", False)),
         log_file=str(data.get("logFile", "")),
+        skip_if_cwd_missing=bool(data.get("skipIfCwdMissing", False)),
     )
 
 
@@ -624,6 +626,8 @@ def _action_to_dict(action: Action) -> Dict[str, Any]:
             d["detach"] = True
         if action.log_file:
             d["logFile"] = action.log_file
+        if action.skip_if_cwd_missing:
+            d["skipIfCwdMissing"] = True
     elif isinstance(action, SystemRebootAction):
         d["delay"] = action.delay
     elif isinstance(action, SystemWaitAction):

@@ -10,6 +10,17 @@ export function fmtBytes(n) {
   return `${v} B`
 }
 
+/* 浏览器原生下载：直接交给浏览器流式落盘，不经 fetch 整包缓冲进内存 */
+export function triggerDownload(url, filename) {
+  const a = document.createElement('a')
+  a.href = url
+  if (filename) a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
 /* ---------- 纯 JS 增量 MD5 ----------
    说明：Web Crypto API 不支持 MD5，且非安全上下文（HTTP 局域网访问）下
    crypto.subtle 为 undefined（生产相册上传即因此报错）。故用纯 JS 实现，

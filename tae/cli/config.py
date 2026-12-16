@@ -32,6 +32,9 @@ class DeployConfig:
     package_ttl_seconds: int = 3600  # 清单/签名 URL 有效期
     start_detach: bool = True  # start 命令后台启动（服务常驻场景，发令即返回）
     start_log: str = ""  # start 命令输出日志路径（空 = 默认 {target_dir}/tae-start.log；"none" = 丢弃）
+    client_command: str = ""  # 自定义打印的客户端命令模板（可选；{url}/{token} 占位符）
+    watch_project: bool = False  # 源文件变更时自动重新打包（配合客户端 tae watch 实现热更新）
+    watch_interval: int = 5  # 源文件指纹检查间隔（秒）
 
     @classmethod
     def from_file(cls, path: str) -> "DeployConfig":
@@ -66,6 +69,9 @@ class DeployConfig:
             package_ttl_seconds=int(_get("package_ttl_seconds", 3600)),
             start_detach=bool(_get("start_detach", True)),
             start_log=str(_get("start_log", "")),
+            client_command=str(_get("client_command", "")),
+            watch_project=bool(_get("watch_project", False)),
+            watch_interval=int(_get("watch_interval", 5)),
         )
         config.validate()
         return config
@@ -82,6 +88,8 @@ class DeployConfig:
             raise TAEError(f"port 非法: {self.port}")
         if self.health_check_timeout <= 0:
             raise TAEError("health_check_timeout 必须大于 0")
+        if self.watch_interval <= 0:
+            raise TAEError("watch_interval 必须大于 0")
 
 
 __all__ = ["DeployConfig"]

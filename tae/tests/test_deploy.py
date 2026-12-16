@@ -28,7 +28,9 @@ from werkzeug.serving import make_server
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from tae.cli.config import DeployConfig  # noqa: E402
-from tae.cli.packager import create_package, is_ignored, parse_ignore_file  # noqa: E402
+from tae.cli.packager import (  # noqa: E402
+    create_package, is_ignored, parse_ignore_file, source_fingerprint,
+)
 from tae.cli.server import DeployServer  # noqa: E402
 from tae.client import deploy as client_deploy  # noqa: E402
 from tae.exceptions import DowngradeRejectedError  # noqa: E402
@@ -86,6 +88,30 @@ class PackagerTest(unittest.TestCase):
         # 哈希稳定且非空
         self.assertEqual(len(pkg_hash), 64)
         self.assertTrue(os.path.getsize(pkg_path) > 0)
+
+    def test_package_hash_deterministic(self) -> None:
+        """相同源码重复打包必须得到相同哈希（热更新版本比对依赖）。"""
+        project = os.path.join(self.tmp, "detproj")
+        os.makedirs(os.path.join(project, "src"))
+        for rel in ("src/a.py", "b.txt"):
+            with open(os.path.join(project, rel), "w") as f:
+                f.write(rel)
+        pkg1, hash1 = create_package(project, None)
+        pkg2, hash2 = create_package(project, None)
+        self.addCleanup(lambda: [os.remove(p) for p in (pkg1, pkg2) if os.path.exists(p)])
+        self.assertEqual(hash1, hash2)
+
+    def test_source_fingerprint_tracks_changes(self) -> None:
+        project = os.path.join(self.tmp, "fingerprint")
+        os.makedirs(project)
+        target = os.path.join(project, "app.py")
+        with open(target, "w") as f:
+            f.write("v1")
+        first = source_fingerprint(project, None)
+        self.assertEqual(first, source_fingerprint(project, None))
+        with open(target, "w") as f:
+            f.write("v2 changed")
+        self.assertNotEqual(first, source_fingerprint(project, None))
 
 
 class _DeployServerTestBase(unittest.TestCase):
@@ -184,6 +210,37 @@ class DeployServerTest(_DeployServerTestBase):
         actual = hashlib.sha256(resp.content).hexdigest()
         self.assertEqual(actual, self.package_hash)
 
+    def test_swap_package_hot_reload(self) -> None:
+        """热切换包后，动作清单哈希与 /package 内容同步更新。"""
+        import hashlib
+
+        with open(os.path.join(self.project, "src", "app.py"), "w") as f:
+            f.write("# v3 - hot reload\n")
+        new_pkg, new_hash = create_package(self.project)
+
+        def _cleanup_pkg() -> None:
+            try:
+                os.remove(new_pkg)
+            except OSError:
+                pass
+
+        self.addCleanup(_cleanup_pkg)
+        self.server.swap_package(new_pkg, new_hash)
+
+        resp = self._get("/action_list", token=self.token)
+        action_list = ActionList.from_json(resp.content)
+        resp.close()
+        deploy_action = next(
+            a for a in action_list.actions if isinstance(a, ArchiveExtractAction)
+        )
+        self.assertEqual(deploy_action.download.primary_hash.value, new_hash)
+
+        pkg_resp = self._get("/package", token=self.token)
+        self.assertEqual(
+            hashlib.sha256(pkg_resp.content).hexdigest(), new_hash
+        )
+        pkg_resp.close()
+
     def test_health_action_included_when_configured(self) -> None:
         self.config.health_check_url = "http://127.0.0.1:1/health"
         self.config.health_check_timeout = 5
@@ -267,6 +324,37 @@ class DeployEndToEndTest(_DeployServerTestBase):
         # stop/start 命令均执行
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "stopped.flag")))
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "started.flag")))
+
+    def test_first_install_into_new_target_dir(self) -> None:
+        """首次安装：target_dir 不存在时跳过 stop，解压自动创建目录并执行 start。"""
+        new_target = os.path.join(self.tmp, "new-project-target")
+        self.assertFalse(os.path.exists(new_target))
+        stopped = os.path.join(self.tmp, "new-stopped.flag")
+        started = os.path.join(self.tmp, "new-started.flag")
+        config = DeployConfig(
+            project_dir=self.project,
+            target_dir=new_target,
+            token=self.token,
+            port=0,
+            stop_command=_marker_cmd(stopped, "stopped"),
+            start_command=_marker_cmd(started, "started"),
+            start_detach=False,
+        )
+        server = DeployServer(config, self.package_path, self.package_hash, port=0)
+        server.start()
+        try:
+            rc = client_deploy.run(
+                server.base_url, self.token,
+                workspace=os.path.join(self.tmp, "client-ws-new"),
+            )
+            self.assertEqual(rc, 0)
+            with open(os.path.join(new_target, "src", "app.py")) as f:
+                self.assertIn("v2", f.read())
+            # 首次安装无旧服务可停：stop 被跳过；start 正常执行
+            self.assertFalse(os.path.exists(stopped))
+            self.assertTrue(os.path.exists(started))
+        finally:
+            server.stop()
 
     def test_health_failure_triggers_rollback(self) -> None:
         """测试要求 5：健康检查失败 → 自动回滚（文件还原 + 反向命令）。"""
