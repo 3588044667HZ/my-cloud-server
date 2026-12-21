@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 
-// MPA：portal / pair / album / drive，base=/web/（与笔记前端 /assets 隔离）
+// MPA：portal / pair / album / drive / library，base=/web/（与笔记前端 /assets 隔离）
 export default defineConfig({
   plugins: [vue()],
   base: '/web/',
@@ -21,6 +21,7 @@ export default defineConfig({
         pair: resolve(__dirname, 'pair.html'),
         album: resolve(__dirname, 'album.html'),
         drive: resolve(__dirname, 'drive.html'),
+        library: resolve(__dirname, 'library.html'),
       },
       output: {
         manualChunks: {

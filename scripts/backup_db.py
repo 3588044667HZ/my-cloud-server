@@ -1,7 +1,7 @@
 """SQLite 一致性备份（ARCHITECTURE.md §8）。
 
 WAL 模式下不能直接拷贝 db 文件，必须用 sqlite3 .backup API 生成 stage 备份，
-否则可能备份到不一致的中间状态。本脚本对 core/notes/photos/drive 全库做一致性备份。
+否则可能备份到不一致的中间状态。本脚本对 core/notes/photos/drive/canvas 全库做一致性备份。
 
 用法：
   python scripts/backup_db.py                 # 输出到 {BACKUP_DIR}/db/<时间戳>/
@@ -21,7 +21,9 @@ from config import BACKUP_DIR, CORE_DB, DATA_DIR  # noqa: E402
 
 # 需要备份的库 {名称: 路径}
 def _db_files():
+    import plugins.canvas.db as _c
     import plugins.drive.db as _d
+    import plugins.library.db as _l
     import plugins.notes.db as _n
     import plugins.photos.db as _p
     dbs = {
@@ -29,6 +31,8 @@ def _db_files():
         'notes': _n.NOTES_DB,
         'photos': _p.PHOTOS_DB,
         'drive': _d.DRIVE_DB,
+        'canvas': _c.canvas_db_path(),
+        'library': _l.library_db_path(),
     }
     return {name: path for name, path in dbs.items() if os.path.isfile(path)}
 

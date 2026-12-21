@@ -98,7 +98,7 @@ DRIVE_SHARES = json.loads(_drive_shares_env) if _drive_shares_env else {}
 DRIVE_HIDDEN_DIRS = ('云备份', 'photos')
 
 # 插件启用列表（注册表从 config 读取）
-ENABLED_PLUGINS = ['notes', 'photos', 'drive']
+ENABLED_PLUGINS = ['notes', 'photos', 'drive', 'canvas', 'library']
 
 # 笔记前端静态资源（同源托管，UA 分发）
 STATIC_DESKTOP = os.path.join(BASE_DIR, 'static', 'desktop')

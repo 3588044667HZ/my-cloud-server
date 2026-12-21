@@ -76,7 +76,6 @@ def create_app(test_config=None):
 
     # 任务队列 worker
     if (test_config or {}).get('TASK_QUEUE_ENABLED', True):
-        start_task_queue()
         # 注册并调度 GC（启动时回收一次孤儿文件，ARCHITECTURE §5.5/§7.3）
         task_queue.register('file.gc', file_store.gc_task_handler)
         file_store.schedule_gc()
@@ -86,6 +85,8 @@ def create_app(test_config=None):
         task_queue.register('trash.sweep', trash.sweep_task_handler)
         task_queue.register('upload.sweep', trash.upload_sweep_task_handler)
         trash.schedule_sweep()
+        # 所有入队完成后再启动 worker，避免启动阶段多线程同时连接 core.db 触发锁竞争
+        start_task_queue()
 
     # 占位图兜底生成
     _ensure_placeholder()

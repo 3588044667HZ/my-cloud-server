@@ -30,7 +30,8 @@ my-cloud-server/
 ├── plugins/
 │   ├── notes/              # 便签插件
 │   ├── photos/             # 相册插件
-│   └── drive/              # 云盘插件
+│   ├── drive/              # 云盘插件
+│   └── canvas/             # 自由画布插件（Notebook/Section/Page、op-log、资产同步）
 ├── admin/                  # 管理后台后端 API
 ├── admin-frontend/         # 管理后台前端源码（构建到 static/admin）
 ├── web/                    # 门户/相册/云盘前端源码（构建到 static/web）
@@ -142,7 +143,7 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
 
 ### 数据库备份
 
-SQLite 使用 WAL 模式，不能直接拷贝 `.db` 文件；使用内置脚本通过 `sqlite3` 的 backup API 做一致性备份（覆盖已存在的 core / notes / photos / drive 四个库，并执行 `integrity_check` 校验）：
+SQLite 使用 WAL 模式，不能直接拷贝 `.db` 文件；使用内置脚本通过 `sqlite3` 的 backup API 做一致性备份（覆盖已存在的 core / notes / photos / drive / canvas 五个库，并执行 `integrity_check` 校验）：
 
 ```powershell
 # 默认输出到 {BACKUP_DIR}/db/<时间戳>/
@@ -152,7 +153,7 @@ SQLite 使用 WAL 模式，不能直接拷贝 `.db` 文件；使用内置脚本�
 .\.venv\Scripts\python.exe scripts\backup_db.py --out D:\backup\db
 ```
 
-恢复时先停止服务，再用备份目录中的 `core.db` / `notes.db` / `photos.db` / `drive.db` 覆盖 `DATA_DIR` 下的同名文件。
+恢复时先停止服务，再用备份目录中的 `core.db` / `notes.db` / `photos.db` / `drive.db` / `canvas.db` 覆盖 `DATA_DIR` 下的同名文件。
 
 ### 云盘共享
 
@@ -168,6 +169,7 @@ SQLite 使用 WAL 模式，不能直接拷贝 `.db` 文件；使用内置脚本�
 | 云盘 | `/api/drive/shares`、`/list`、`/upload/*`、`/download`、`/sign`、`/thumb`、`/trash/*` |
 | 相册 | `/api/photos`、`/api/photos/upload/*`、`/api/photos/<id>/download`、`/api/photos/sync` |
 | 便签 | `/api/notebooks`、`/api/notes`、`/api/attachments/*` |
+| 画布 | `/api/canvas/ping`、`/api/canvas/tree`、`/api/canvas/{canvases,sections,pages}/*`、`/api/canvas/ops`、`/api/canvas/snapshots`、`/api/canvas/assets/*`、`/api/canvas/trash/*` |
 | 管理 | `/api/admin/login`、`/api/admin/devices/*`、`/api/admin/drive/*` |
 
 云盘下载支持两种鉴权：设备 token，或 `GET /api/drive/sign` 签发的短时签名 URL。详细协议见 `ARCHITECTURE.md` 与 `SPEC-*.md`。

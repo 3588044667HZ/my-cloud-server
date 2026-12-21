@@ -21,11 +21,22 @@ import time
 from typing import Optional
 
 from ..exceptions import TAEError
-from .config import DeployConfig
-from .packager import create_package, source_fingerprint
-from .server import DeployServer
 
 logger = logging.getLogger("tae.cli")
+
+
+def _import_server_deps():
+    """延迟导入开发机端依赖（PyYAML / Flask），保证客户端 deploy/watch 只需 requests+cryptography。"""
+    try:
+        from .config import DeployConfig
+        from .packager import create_package, source_fingerprint
+        from .server import DeployServer
+    except ImportError as exc:
+        raise TAEError(
+            "serve/package 需要开发机端依赖（PyYAML、Flask 等）："
+            "请先执行 pip install pyyaml flask"
+        ) from exc
+    return DeployConfig, create_package, source_fingerprint, DeployServer
 
 
 def _local_ip() -> str:
@@ -39,6 +50,7 @@ def _local_ip() -> str:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    DeployConfig, create_package, source_fingerprint, DeployServer = _import_server_deps()
     config = DeployConfig.from_file(args.config)
     watch_enabled = args.watch or config.watch_project
     # 先取指纹再打包：若打包期间文件又变化，下一轮指纹比对会触发重新打包
@@ -116,6 +128,7 @@ def _start_project_watch(
     指纹按路径 + 大小 + mtime 计算，避免每次轮询都完整打包；
     只有真正发生变更时才调用 create_package。
     """
+    _, create_package, source_fingerprint, _ = _import_server_deps()
     interval = max(1, interval_override or config.watch_interval)
     last_fingerprint = initial_fingerprint
     if last_fingerprint is None:
@@ -153,6 +166,7 @@ def _start_project_watch(
 
 
 def cmd_package(args: argparse.Namespace) -> int:
+    DeployConfig, create_package, _, _ = _import_server_deps()
     config = DeployConfig.from_file(args.config)
     package_path, package_hash = create_package(
         config.project_dir, config.ignore_file
@@ -178,6 +192,31 @@ def cmd_watch(args: argparse.Namespace) -> int:
         interval=args.interval,
         force=args.force,
     )
+
+
+def cmd_check(_args: argparse.Namespace) -> int:
+    """客户端自检：不依赖 PyYAML / Flask。"""
+    try:
+        import platform
+
+        import cryptography
+        import requests
+
+        from .. import __version__
+        from .. import executor as _executor  # noqa: F401
+        from .. import security as _security  # noqa: F401
+        from ..client import deploy as _deploy  # noqa: F401
+        from ..client import watch as _watch  # noqa: F401
+    except ImportError as exc:
+        raise TAEError(
+            f"客户端依赖不完整（{exc}）：请执行 pip install requests cryptography"
+        ) from exc
+    print(f"TAE client: {__version__}")
+    print(f"Python: {sys.version.split()[0]} ({platform.platform()})")
+    print(f"requests: {requests.__version__}")
+    print(f"cryptography: {cryptography.__version__}")
+    print("client self-check: OK")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -217,6 +256,9 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--interval", type=float, default=10.0, help="轮询间隔秒（默认 10）")
     watch.add_argument("--force", action="store_true", help="强制忽略遗留的锁文件")
     watch.set_defaults(func=cmd_watch)
+
+    check = sub.add_parser("check", help="客户端自检依赖与模块是否可用")
+    check.set_defaults(func=cmd_check)
 
     return parser
 

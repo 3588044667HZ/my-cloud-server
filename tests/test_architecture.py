@@ -477,25 +477,25 @@ class TestTrashSweep:
         """core/trash.sweep_expired 经插件注册表分派到各插件。"""
         import core.trash as trash
         from core.plugin_registry import PluginRegistry
-        from plugins.photos.plugin import PLUGIN as _p
-        registry = PluginRegistry(enabled=['photos', 'drive', 'notes'])
+        days = ['photos', 'drive', 'notes', 'canvas', 'library']
+        registry = PluginRegistry(enabled=days)
         registry.plugins = {n: getattr(__import__(f'plugins.{n}.plugin', fromlist=['PLUGIN']), 'PLUGIN')
-                            for n in ['photos', 'drive', 'notes']}
+                            for n in days}
         trash.set_registry(registry)
         result = trash.sweep_expired()
-        assert set(result.keys()) >= {'photos', 'drive', 'notes'}
+        assert set(result.keys()) >= {'photos', 'drive', 'notes', 'canvas', 'library'}
 
 
 class TestSqliteBackup:
     """§8 SQLite 一致性备份（sqlite3 .backup，WAL 安全）。"""
 
     def test_all_dbs_backed_up(self, backup_dir):
-        for name in ('core', 'notes', 'photos', 'drive'):
+        for name in ('core', 'notes', 'photos', 'drive', 'canvas', 'library'):
             p = os.path.join(backup_dir, f'{name}.db')
             assert os.path.isfile(p), f'{name}.db 应已备份'
 
     def test_backup_integrity(self, backup_dir):
-        for name in ('core', 'notes', 'photos', 'drive'):
+        for name in ('core', 'notes', 'photos', 'drive', 'canvas', 'library'):
             with sqlite3.connect(os.path.join(backup_dir, f'{name}.db')) as c:
                 row = c.execute('PRAGMA integrity_check').fetchone()
                 assert row[0] == 'ok'

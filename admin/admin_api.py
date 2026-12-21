@@ -111,6 +111,18 @@ def stats():
     except Exception:
         pass
 
+    # 画布统计（单用户；插件未启用/库未建时忽略）
+    canvas_count = canvas_trash_count = 0
+    try:
+        from plugins.canvas.db import get_canvas_db
+        cdb = get_canvas_db()
+        canvas_count = cdb.execute(
+            'SELECT COUNT(*) as c FROM canvases WHERE deleted_at IS NULL').fetchone()['c']
+        canvas_trash_count = cdb.execute(
+            'SELECT COUNT(*) as c FROM canvases WHERE deleted_at IS NOT NULL').fetchone()['c']
+    except Exception:
+        pass
+
     return success({
         'deviceCount': device_count,
         'activeDeviceCount': active_count,
@@ -120,6 +132,8 @@ def stats():
         'photosDiskFree': photos_free,
         'noteCount': note_count,
         'trashCount': trash_count,
+        'canvasCount': canvas_count,
+        'canvasTrashCount': canvas_trash_count,
     })
 
 

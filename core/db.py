@@ -8,6 +8,7 @@
 import os
 import sqlite3
 import threading
+import time
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
@@ -19,9 +20,20 @@ _local = threading.local()
 
 def connect(db_path):
     """打开一个 SQLite 连接（WAL + 外键）。"""
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA journal_mode=WAL')
+    conn.execute('PRAGMA busy_timeout=15000')
+    # 首次切到 WAL 或其它连接正持有锁时，PRAGMA 可能立即返回 database is locked；
+    # 旧版 SQLite（如 Python 3.10 自带的 3.39）对 busy_timeout 处理不一致，这里显式重试。
+    for attempt in range(6):
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+            break
+        except sqlite3.OperationalError as exc:
+            if 'locked' not in str(exc).lower() or attempt == 5:
+                conn.close()
+                raise
+            time.sleep(0.05 * (attempt + 1))
     conn.execute('PRAGMA foreign_keys=ON')
     return conn
 

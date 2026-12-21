@@ -134,6 +134,8 @@ def register_frontend(app):
             return _web_page('album.html')
         if path.startswith('drive'):
             return _web_page('drive.html')
+        if path.startswith('library'):
+            return _web_page('library.html')
         return _web_page('portal.html')
 
     # ---------- 笔记前端（仅 /web/note 进入） ----------
