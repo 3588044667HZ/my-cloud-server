@@ -9,39 +9,55 @@
     @update:model-value="onVisible"
     @closed="reset"
   >
-    <div v-if="file" class="preview-head">
-      <el-tag size="small" :type="kindTagType">{{ kindLabel }}</el-tag>
-      <span class="preview-meta">{{ fmtSize(file.size) }} · 更新于 {{ fmtTime(file.updatedAt) }}</span>
-    </div>
-
-    <div v-loading="loading" element-loading-text="正在加载预览..." class="preview-body">
-      <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" class="preview-error">
-        <div class="preview-error-actions">
-          <el-button size="small" @click="load">重试</el-button>
+    <div v-if="file" ref="stageRef" class="preview-stage" :class="{ 'is-fullscreen': isFullscreen }">
+      <div class="preview-head">
+        <div class="preview-head-info">
+          <el-tag size="small" :type="kindTagType">{{ kindLabel }}</el-tag>
+          <span class="preview-meta">{{ fmtSize(file.size) }} · 更新于 {{ fmtTime(file.updatedAt) }}</span>
         </div>
-      </el-alert>
+        <el-button
+          v-if="canPreview"
+          size="small"
+          class="preview-fullscreen-btn"
+          :disabled="!fullscreenSupported"
+          :title="fullscreenTitle"
+          @click="toggleFullscreen"
+        >
+          {{ isFullscreen ? '退出全屏' : '全屏' }}
+        </el-button>
+      </div>
 
-      <iframe
-        v-else-if="kind === 'pdf' && pdfUrl"
-        :src="pdfUrl"
-        class="pdf-frame"
-        title="PDF 预览"
-      ></iframe>
+      <div v-loading="loading" element-loading-text="正在加载预览..." class="preview-body">
+        <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" class="preview-error">
+          <div class="preview-error-actions">
+            <el-button size="small" @click="load">重试</el-button>
+          </div>
+        </el-alert>
 
-      <pre v-else-if="kind === 'text' && !loading" class="text-view">{{ textContent }}</pre>
+        <iframe
+          v-else-if="kind === 'pdf' && pdfUrl"
+          :src="pdfUrl"
+          class="pdf-frame"
+          title="PDF 预览"
+          allowfullscreen
+        ></iframe>
 
-      <div v-else-if="kind === 'markdown' && !loading" class="md-view" v-html="mdHtml"></div>
+        <pre v-else-if="kind === 'text' && !loading" class="text-view">{{ textContent }}</pre>
 
-      <el-empty
-        v-else-if="!loading && kind !== 'pdf'"
-        description="该文件类型不支持在线预览，请下载后查看"
-      />
+        <div v-else-if="kind === 'markdown' && !loading" class="md-view" v-html="mdHtml"></div>
+
+        <el-empty
+          v-else-if="!loading && kind !== 'pdf'"
+          description="该文件类型不支持在线预览，请下载后查看"
+        />
+      </div>
     </div>
   </el-dialog>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { api } from '../shared/client'
 import { fmtBytes } from '../shared/util'
 import { previewKindOf, fmtTime, errorText } from './fileMeta'
@@ -60,8 +76,16 @@ const error = ref('')
 const pdfUrl = ref('')
 const textContent = ref('')
 const mdHtml = ref('')
+const stageRef = ref(null)
+const isFullscreen = ref(false)
+const fullscreenSupported = ref(true)
 
 const kind = computed(() => previewKindOf(props.file))
+const canPreview = computed(() => kind.value === 'pdf' || kind.value === 'text' || kind.value === 'markdown')
+const fullscreenTitle = computed(() => {
+  if (!fullscreenSupported.value) return '当前浏览器不支持全屏'
+  return isFullscreen.value ? '退出全屏（Esc）' : '全屏'
+})
 const kindLabel = computed(() => {
   if (kind.value === 'pdf') return 'PDF'
   if (kind.value === 'text') return '纯文本'
@@ -78,6 +102,82 @@ const kindTagType = computed(() => {
 let reqSeq = 0
 let activeUrl = ''
 
+function fullscreenElement() {
+  return (
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.webkitCurrentFullScreenElement ||
+    null
+  )
+}
+
+function detectFullscreenSupport() {
+  const root = document.documentElement
+  const hasRequest = !!(root && (root.requestFullscreen || root.webkitRequestFullscreen))
+  const hasExit = !!(document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen)
+  let enabled = true
+  if (typeof document.fullscreenEnabled === 'boolean') enabled = document.fullscreenEnabled
+  else if (typeof document.webkitFullscreenEnabled === 'boolean') enabled = document.webkitFullscreenEnabled
+  return hasRequest && hasExit && enabled
+}
+
+function syncFullscreenState() {
+  isFullscreen.value = !!stageRef.value && fullscreenElement() === stageRef.value
+}
+
+async function exitStageFullscreen() {
+  const active = fullscreenElement()
+  if (!active || active !== stageRef.value) {
+    isFullscreen.value = false
+    return
+  }
+  const exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen
+  if (!exitFn) {
+    isFullscreen.value = false
+    return
+  }
+  try {
+    const ret = exitFn.call(document)
+    if (ret && typeof ret.then === 'function') await ret
+  } catch {
+    // 浏览器拒绝或已退出全屏，忽略并同步状态
+  } finally {
+    syncFullscreenState()
+  }
+}
+
+async function enterFullscreen() {
+  const el = stageRef.value
+  if (!el) return
+  fullscreenSupported.value = detectFullscreenSupport()
+  if (!fullscreenSupported.value) {
+    ElMessage.warning('当前浏览器不支持全屏')
+    return
+  }
+  const requestFn = el.requestFullscreen || el.webkitRequestFullscreen
+  if (!requestFn) {
+    fullscreenSupported.value = false
+    ElMessage.warning('当前浏览器不支持全屏')
+    return
+  }
+  try {
+    const ret = requestFn.call(el)
+    if (ret && typeof ret.then === 'function') await ret
+  } catch {
+    ElMessage.warning('无法进入全屏，浏览器可能拒绝了全屏请求')
+  } finally {
+    syncFullscreenState()
+  }
+}
+
+async function toggleFullscreen() {
+  if (stageRef.value && fullscreenElement() === stageRef.value) {
+    await exitStageFullscreen()
+  } else {
+    await enterFullscreen()
+  }
+}
+
 function revoke() {
   if (activeUrl) {
     URL.revokeObjectURL(activeUrl)
@@ -87,6 +187,7 @@ function revoke() {
 }
 
 function reset() {
+  exitStageFullscreen()
   reqSeq++
   loading.value = false
   error.value = ''
@@ -96,6 +197,7 @@ function reset() {
 }
 
 function onVisible(v) {
+  if (!v) exitStageFullscreen()
   emit('update:modelValue', v)
 }
 
@@ -155,24 +257,85 @@ async function load() {
 
 watch(
   () => [props.modelValue, props.file ? props.file.id : null],
-  ([visible]) => {
+  ([visible, fileId], prev) => {
+    const prevId = prev ? prev[1] : fileId
+    if (prevId !== fileId) exitStageFullscreen()
     if (visible && props.file) load()
     else reset()
   },
   { immediate: true }
 )
 
+onMounted(() => {
+  fullscreenSupported.value = detectFullscreenSupport()
+  document.addEventListener('fullscreenchange', syncFullscreenState)
+  document.addEventListener('webkitfullscreenchange', syncFullscreenState)
+})
+
 onBeforeUnmount(() => {
+  document.removeEventListener('fullscreenchange', syncFullscreenState)
+  document.removeEventListener('webkitfullscreenchange', syncFullscreenState)
+  const active = fullscreenElement()
+  if (active && (active === stageRef.value || isFullscreen.value)) {
+    const exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen
+    if (exitFn) {
+      try {
+        const ret = exitFn.call(document)
+        if (ret && typeof ret.catch === 'function') ret.catch(() => {})
+      } catch {
+        // 忽略退出失败
+      }
+    }
+  }
+  isFullscreen.value = false
   reqSeq++
   revoke()
 })
 </script>
 
 <style scoped>
+.preview-stage { display: flex; flex-direction: column; }
 .preview-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.preview-head-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .preview-meta { font-size: 13px; color: #909399; }
+.preview-fullscreen-btn { margin-left: auto; flex: 0 0 auto; }
 .preview-body { min-height: 240px; max-height: 76vh; overflow: auto; border-radius: 6px; background: #f7f9fc; }
 .pdf-frame { width: 100%; height: 76vh; border: 0; display: block; background: #fff; }
+.preview-stage.is-fullscreen,
+.preview-stage:fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  padding: 12px 16px;
+  box-sizing: border-box;
+  background: #fff;
+  overflow: hidden;
+}
+.preview-stage.is-fullscreen .preview-head,
+.preview-stage:fullscreen .preview-head { flex: 0 0 auto; }
+.preview-stage.is-fullscreen .preview-body,
+.preview-stage:fullscreen .preview-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  height: auto;
+  overflow: auto;
+  border-radius: 0;
+  background: #fff;
+}
+.preview-stage.is-fullscreen .pdf-frame,
+.preview-stage:fullscreen .pdf-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.preview-stage.is-fullscreen .text-view,
+.preview-stage:fullscreen .text-view { min-height: 100%; box-sizing: border-box; }
+.preview-stage.is-fullscreen .md-view,
+.preview-stage:fullscreen .md-view { min-height: 100%; box-sizing: border-box; }
 .text-view {
   margin: 0;
   padding: 16px;
